@@ -22,6 +22,8 @@ import lxml.html
 from curl_cffi import CurlOpt, requests
 from curl_cffi._wrapper import ffi, lib
 
+import reddit
+
 MAX_BYTES = 2 << 20
 MAX_REDIRECTS = 5
 # Seconds for a whole fetch, not for each request.
@@ -248,8 +250,8 @@ def pin(session, address):
     session.curl_options = {CurlOpt.CONNECT_TO: ffi.gc(pinned, lib.curl_slist_free_all)}
 
 
-def load(session, deadline, method, address, data=None, headers=None):
-    """Redirects are followed here, not by curl, so that each target is checked."""
+def load(session, deadline, method, address, data=None, headers=None, limit=MAX_BYTES):
+    """Redirects are followed here, not by curl, so that each target is checked. The body is cut at `limit` bytes."""
     for _ in range(MAX_REDIRECTS + 1):
         pin(session, address)
         # The timeout argument only limits connecting and stalling, so a slow steady response
@@ -279,7 +281,7 @@ def load(session, deadline, method, address, data=None, headers=None):
         body = b""
         for chunk in response.iter_content():
             body += chunk
-            if len(body) >= MAX_BYTES:
+            if len(body) >= limit:
                 break
         check_blocked(response.status_code, body)
     except Unreadable:
@@ -369,6 +371,9 @@ def check_blocked(status, body=b""):
 
 def fetch(address):
     """Fetch `address` as {"url", "title", "text"}. Raises Unreadable on failure."""
+    # Reddit threads and listings come whole from old Reddit, which serves link previews: see reddit.py.
+    if FALLBACKS and (page := reddit.fetch_reddit(address)):
+        return page
     deadline = time.monotonic() + TIMEOUT
     page = refusal = None
     try:

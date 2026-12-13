@@ -3,6 +3,7 @@
 import http.server
 import io
 import json
+import re
 import resource
 import socket
 import threading
@@ -12,6 +13,7 @@ from unittest import mock
 from urllib.parse import parse_qs, urlsplit
 
 import fetch
+import reddit
 import server
 
 
@@ -166,6 +168,227 @@ class Markdown(unittest.TestCase):
         # Some sites wrap the whole page in a form.
         body = b'<html><body>Shop<form><h1>Board</h1><label>Price <b>10</b></label><input value="1"><select><option>IT</option></select><textarea>Note</textarea><button>Buy</button></form></body></html>'
         self.assertEqual(fetch.page_text(body, "https://site.test/", "utf-8")[1], "Shop\n\n# Board\n\nPrice 10")
+
+
+
+def comment(name, parent, author, score, body, **more):
+    return {"kind": "t1", "data": {"id": name, "name": f"t1_{name}", "parent_id": parent, "author": author, "score": score,
+                                    "created_utc": 1796896800, "body": body, **more}}
+
+
+def nested(node, *replies):
+    node["data"]["replies"] = {"kind": "Listing", "data": {"children": list(replies)}}
+    return node
+
+
+def more(*children, parent="t3_p1"):
+    """A "load more comments" stub, or with no children a "continue this thread" stub under `parent`."""
+    return {"kind": "more", "data": {"id": children[0] if children else "_", "parent_id": parent, "count": len(children), "children": list(children)}}
+
+
+LINK = {"kind": "Listing", "data": {"children": [{"kind": "t3", "data": {
+    "id": "p1", "title": "A post", "subreddit": "sub", "author": "op", "score": 42, "num_comments": 6, "created_utc": 1796890527,
+    "permalink": "/r/sub/comments/p1/a_post/", "is_self": True, "selftext": "Post body"}}]}}
+# Every comment Reddit has for the thread, by ID, flat as /api/morechildren gives them.
+EVERY = {c["data"]["id"]: c for c in [
+    comment("a", "t3_p1", "ann", 10, "First", is_submitter=True), comment("b", "t1_a", "bob", 3, "Hidden reply"),
+    comment("c", "t3_p1", "cat", 0, "Second", score_hidden=True), comment("d", "t1_c", "dan", -2, "Deep reply"),
+    comment("x", "t3_p1", "[deleted]", 1, "[deleted]")]}
+
+
+class Reddit(unittest.TestCase):
+    """A fake old Reddit: the thread page shows a, c and x. a's reply b is behind "load more comments", c's reply d
+    behind "continue this thread". /api/morechildren answers with at most `full` comments and drops the rest."""
+
+    def reddit(self, top=None, every=None, failing=(), full=10, stub_for=()):
+        every = {**EVERY, **(every or {})}
+        top = top or [nested(dict(EVERY["a"], data=dict(EVERY["a"]["data"])), more("b", parent="t1_a")),
+                      nested(dict(EVERY["c"], data=dict(EVERY["c"]["data"])), more(parent="t1_c")), EVERY["x"]]
+        self.asked = []
+
+        def get_json(address, deadline):
+            parts = urlsplit(address)
+            query = parse_qs(parts.query)
+            if parts.path == "/api/morechildren.json":
+                children = query["children"][0].split(",")
+                self.asked.append(children)
+                if set(children) & set(failing):
+                    raise fetch.Unreadable("could not load the page: HTTP 403")
+                things = [json.loads(json.dumps(every[c])) for c in children if c in every][:full]
+                things += [more(c) for c in children if c in stub_for]
+                return {"json": {"errors": [], "data": {"things": things}}}
+            if found := re.fullmatch(r"/r/sub/comments/p1/_/(?:([a-z0-9]+)/)?\.json", parts.path):
+                if found.group(1) == "c":
+                    return [LINK, {"kind": "Listing", "data": {"children": [nested(json.loads(json.dumps(every["c"])), every["d"])]}}]
+                if found.group(1):
+                    node = json.loads(json.dumps(every[found.group(1)]))
+                    return [LINK, {"kind": "Listing", "data": {"children": [node]}}]
+                return [LINK, {"kind": "Listing", "data": {"children": json.loads(json.dumps(top))}}]
+            raise AssertionError(f"unexpected address {address}")
+
+        return mock.patch.multiple(reddit, get_json=mock.Mock(side_effect=get_json), PAUSE=0)
+
+    def lines(self, text):
+        return [line for line in text.splitlines() if line.lstrip().startswith("- u/")]
+
+    def test_thread_has_every_comment_with_its_numbers(self):
+        with self.reddit():
+            page = reddit.fetch_reddit("https://www.reddit.com/r/sub/comments/p1/")
+        self.assertEqual(page["url"], "https://www.reddit.com/r/sub/comments/p1/a_post/")
+        self.assertEqual(page["title"], "A post : r/sub")
+        text = page["text"]
+        self.assertIn("r/sub · u/op · 42 points · 6 comments (Reddit's count) · posted 2026-12-10T08:15:27Z", text)
+        self.assertIn("Post body", text)
+        self.assertIn("## Comments: 5 shown, sorted by top\n", text)
+        self.assertEqual(self.lines(text), [
+            "- u/ann · 10 points · 2026-12-10T10:00:00Z · id a · OP",
+            "  - u/bob · 3 points · 2026-12-10T10:00:00Z · id b",
+            "- u/cat · score hidden · 2026-12-10T10:00:00Z · id c",
+            "  - u/dan · -2 points · 2026-12-10T10:00:00Z · id d",
+            "- u/[deleted] · 1 points · 2026-12-10T10:00:00Z · id x",
+        ])
+
+    def test_comments_left_out_of_a_full_answer_are_asked_for_again(self):
+        extra = {name: comment(name, "t1_a", "eve", 1, f"Reply {name}") for name in "efgh"}
+        top = [nested(json.loads(json.dumps(EVERY["a"])), more("b", "e", "f", "g", "h", parent="t1_a"))]
+        with self.reddit(top=top, every=extra, full=3):
+            text = reddit.fetch_reddit("https://www.reddit.com/r/sub/comments/p1/")["text"]
+        self.assertEqual(re.findall(r"· id (\w+)", text), ["a", "b", "e", "f", "g", "h"])
+        # g and h are asked for again together; that answer isn't full, and it has them.
+        self.assertEqual(self.asked, [["b", "e", "f", "g", "h"], ["g", "h"]])
+        self.assertNotIn("not loaded", text)
+
+    def test_comments_gone_from_reddit_are_counted_not_listed(self):
+        top = [nested(json.loads(json.dumps(EVERY["a"])), more("b", "r", parent="t1_a"))]
+        with self.reddit(top=top):
+            text = reddit.fetch_reddit("https://www.reddit.com/r/sub/comments/p1/")["text"]
+        self.assertIn("## Comments: 2 shown, sorted by top, 1 more gone from Reddit (removed or deleted, listed at the end)\n", text)
+        self.assertTrue(text.endswith("Gone from Reddit (an archive such as Arctic Shift may still have them): r"))
+        self.assertEqual(self.asked, [["b", "r"], ["r"]])
+
+    def test_a_comment_left_out_of_two_full_answers_is_asked_for_on_its_own(self):
+        extra = {name: comment(name, "t1_a", "eve", 1, f"Reply {name}") for name in "efgh"}
+        top = [nested(json.loads(json.dumps(EVERY["a"])), more("b", "e", "f", "g", "h", parent="t1_a"))]
+        with self.reddit(top=top, every=extra, full=1), mock.patch.object(reddit, "FULL", 1):
+            text = reddit.fetch_reddit("https://www.reddit.com/r/sub/comments/p1/")["text"]
+        self.assertEqual(re.findall(r"· id (\w+)", text), ["a", "b", "e", "f", "g", "h"])
+        self.assertEqual(self.asked, [["b", "e", "f", "g", "h"], ["e", "f", "g", "h"], ["f"], ["g"], ["h"]])
+
+    def test_comments_that_could_not_be_read_are_listed_with_the_reason(self):
+        with self.reddit(failing={"b"}):
+            text = reddit.fetch_reddit("https://www.reddit.com/r/sub/comments/p1/")["text"]
+        self.assertIn("## Comments: 4 shown, sorted by top, 1 not loaded (listed at the end)", text)
+        self.assertTrue(text.endswith("Not loaded (could not load the page: HTTP 403): b"))
+
+    def test_a_comment_that_only_comes_back_as_a_stub_is_given_up(self):
+        top = [nested(json.loads(json.dumps(EVERY["a"])), more("b", "s", parent="t1_a"))]
+        with self.reddit(top=top, stub_for={"s"}):
+            text = reddit.fetch_reddit("https://www.reddit.com/r/sub/comments/p1/")["text"]
+        self.assertIn("Not loaded (Reddit answered only with a stub): s", text)
+        self.assertLessEqual(len(self.asked), 4)
+        self.assertIn("## Comments: 2 shown, sorted by top, 1 not loaded", text)
+
+    def test_each_comment_is_shown_once(self):
+        # The stub lists a comment the page already has, and the answer repeats it.
+        top = [nested(json.loads(json.dumps(EVERY["a"])), more("a", "b", parent="t1_a"))]
+        with self.reddit(top=top):
+            text = reddit.fetch_reddit("https://www.reddit.com/r/sub/comments/p1/")["text"]
+        self.assertEqual(re.findall(r"· id (\w+)", text), ["a", "b"])
+
+    def test_comment_link_shows_that_comments_thread(self):
+        with self.reddit():
+            text = reddit.fetch_reddit("https://www.reddit.com/r/sub/comments/p1/comment/c/")["text"]
+        self.assertIn("Showing the thread under comment c.", text)
+        self.assertEqual(re.findall(r"· id (\w+)", text), ["c", "d"])
+
+    def test_listing(self):
+        posts = [{"kind": "t3", "data": {"id": name, "title": f"Title {name}", "subreddit": "sub", "author": f"u{name}", "score": score,
+                                         "num_comments": score * 2, "created_utc": 1796890527, "permalink": f"/r/sub/comments/{name}/t/",
+                                         "is_self": True, "stickied": name == "p1", "promoted": name == "ad"}}
+                 for name, score in [("p1", 5), ("ad", 0), ("p2", 1)]]
+        page = {"kind": "Listing", "data": {"after": "t3_p2", "children": posts}}
+        with mock.patch.object(reddit, "get_json", return_value=page) as get_json:
+            text = reddit.fetch_reddit("https://www.reddit.com/r/sub/new/")["text"]
+        self.assertIn("old.reddit.com/r/sub/new/.json?limit=100", get_json.call_args[0][0])
+        self.assertIn("1. Title p1\n   id p1 · u/up1 · 5 points · 10 comments · 2026-12-10T08:15:27Z · pinned", text)
+        self.assertIn("2. Title p2\n   id p2 · u/up2 · 1 points · 2 comments", text)
+        self.assertNotIn("Title ad", text)
+        self.assertIn("Next page: https://www.reddit.com/r/sub/new/?limit=100&after=t3_p2&count=2", text)
+
+    def test_since_takes_durations_times_and_dates(self):
+        with mock.patch.object(reddit.time, "time", return_value=1797200000):
+            self.assertEqual(reddit.parse_since("24h"), 1797200000 - 86400)
+            self.assertEqual(reddit.parse_since("90m"), 1797200000 - 5400)
+            self.assertEqual(reddit.parse_since("1w"), 1797200000 - 604800)
+        self.assertEqual(reddit.parse_since("2026-12-13T08:00:00Z"), 1797148800)
+        self.assertEqual(reddit.parse_since("2026-12-13"), 1797120000)
+        self.assertEqual(reddit.parse_since("1797148800"), 1797148800)
+        self.assertIn("isn't a time", reddit.fetch_reddit("https://www.reddit.com/r/sub/new/?since=yesterday")["text"])
+
+    def listing_pages(self, items, per_page=2):
+        """A fake /new/ or /comments/ listing of `items` (newest first), `per_page` a page."""
+        def get_json(address, deadline):
+            after = parse_qs(urlsplit(address).query).get("after", [None])[0]
+            at = 0 if after is None else next(n for n, item in enumerate(items) if item["data"]["name"] == after) + 1
+            chunk = items[at:at + per_page]
+            more = at + per_page < len(items)
+            return {"kind": "Listing", "data": {"after": chunk[-1]["data"]["name"] if more else None, "children": chunk}}
+        return mock.patch.multiple(reddit, get_json=mock.Mock(side_effect=get_json), PAUSE=0)
+
+    def test_posts_since_read_back_page_by_page_to_the_time(self):
+        def post(name, created, score, **more):
+            return {"kind": "t3", "data": {"id": name, "name": f"t3_{name}", "title": f"Title {name}", "subreddit": "sub", "author": "a",
+                                           "score": score, "num_comments": 0, "created_utc": created, "permalink": f"/r/sub/comments/{name}/t/",
+                                           "is_self": True, **more}}
+        items = [post("old_pin", 100, 9, stickied=True), post("p3", 1000, 1), post("p2", 900, 5), post("p1", 800, 3), post("p0", 100, 7)]
+        with self.listing_pages(items), mock.patch.object(reddit.time, "time", return_value=1050):
+            newest = reddit.fetch_reddit("https://www.reddit.com/r/sub/new/?since=5m")["text"]
+            top = reddit.fetch_reddit("https://www.reddit.com/r/sub/top/?since=5m")["text"]
+        self.assertTrue(newest.startswith("## 3 posts since 1970-01-01T00:12:30Z, newest first."))
+        self.assertEqual(re.findall(r"^\d+\. Title (\w+)", newest, re.M), ["p3", "p2", "p1"])
+        self.assertEqual(re.findall(r"^\d+\. Title (\w+)", top, re.M), ["p2", "p1", "p3"])
+        self.assertNotIn("reach back", newest)
+
+    def test_a_listing_reddit_cuts_off_says_how_far_back_it_reaches(self):
+        items = [{"kind": "t1", "data": {"id": f"c{n}", "name": f"t1_c{n}", "link_id": "t3_p1", "link_title": "A post", "link_author": "op",
+                                         "link_permalink": "https://old.reddit.com/r/sub/comments/p1/a_post/", "parent_id": "t3_p1",
+                                         "author": "ann", "score": 1, "created_utc": 2000 - n, "body": f"Comment {n}", "subreddit": "sub"}}
+                 for n in range(1000)]
+        with self.listing_pages(items, per_page=100), mock.patch.object(reddit.time, "time", return_value=2000 + 3600):
+            text = reddit.fetch_reddit("https://www.reddit.com/r/sub/comments/?since=24h")["text"]
+        self.assertIn("## 1000 comments since", text)
+        self.assertIn("Reddit lists only the newest ~1,000 comments, and these reach back to 1970-01-01T00:16:41Z, 1.3 h", text)
+
+    def test_comment_stream_is_grouped_by_thread(self):
+        def item(name, link, created, parent=None):
+            return {"kind": "t1", "data": {"id": name, "name": f"t1_{name}", "link_id": f"t3_{link}", "link_title": f"Post {link}",
+                                           "link_author": "op", "link_permalink": f"https://old.reddit.com/r/sub/comments/{link}/t/",
+                                           "parent_id": parent or f"t3_{link}", "author": "ann", "score": 2, "created_utc": created,
+                                           "body": f"Body {name}", "subreddit": "sub"}}
+        items = [item("c4", "pb", 400, "t1_c2"), item("c3", "pa", 300), item("c2", "pb", 200), item("c1", "pb", 100)]
+        with self.listing_pages(items, per_page=10), mock.patch.object(reddit.time, "time", return_value=450):
+            text = reddit.fetch_reddit("https://www.reddit.com/r/sub/comments/?since=5m")["text"]
+        self.assertTrue(text.startswith("## 3 comments since 1970-01-01T00:02:30Z, in 2 threads."))
+        self.assertEqual(re.findall(r"^### (.+)", text, re.M), ["Post pb", "Post pa"])
+        self.assertIn("https://www.reddit.com/r/sub/comments/pb/t/ · 2 of these comments · thread by u/op", text)
+        self.assertLess(text.index("id c2 · on the post"), text.index("id c4 · reply to c2"))
+        self.assertNotIn("id c1", text)
+
+    def test_thread_since_shows_new_comments_under_what_they_reply_to(self):
+        newer = {"d": comment("d", "t1_c", "dan", -2, "Deep reply", created_utc=1797300000)}
+        with self.reddit(every=newer), mock.patch.object(reddit.time, "time", return_value=1797300100):
+            text = reddit.fetch_reddit("https://www.reddit.com/r/sub/comments/p1/?since=1h")["text"]
+        self.assertIn("## Comments: 1 since 2026-12-15T01:01:40Z, of 5 in the thread", text)
+        self.assertEqual(self.lines(text), [
+            "- u/cat · score hidden · 2026-12-10T10:00:00Z · id c · earlier, shortened",
+            "  - u/dan · -2 points · 2026-12-15T02:00:00Z · id d",
+        ])
+
+    def test_other_addresses_are_left_to_fetch(self):
+        with mock.patch.object(reddit, "get_json") as get_json:
+            for address in ("https://example.com/r/sub/comments/p1/", "https://www.reddit.com/r/sub/wiki/index", "https://www.reddit.com/user/x/"):
+                self.assertIsNone(reddit.fetch_reddit(address))
+        get_json.assert_not_called()
 
 
 BOT_CHECK = (b'<form method="GET" action="/checked"><input type="hidden" name="solution"></form><script>document.cookie = "passed=1";'
