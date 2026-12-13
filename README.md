@@ -81,6 +81,36 @@ of Slack and iMessage. To skip those retries, add `--no-fallbacks`:
 docker run -i --rm --pull=always ghcr.io/belluxx/sharp-search-mcp --no-fallbacks
 ```
 
+## Reddit
+
+Reddit links are read from old Reddit's JSON. Without JavaScript, the new site only sends the first 20 or so
+top-level comments of a thread, and no scores.
+
+A thread comes back with every comment under its parent, each with its author, score, time in UTC and ID. For
+the comments a thread hides, this does what Reddit's own buttons do: it asks for the ones behind "load more
+comments", 25 at a time, and opens every "continue this thread", until nothing is hidden. It stops after four
+minutes. A thread of 13,000 comments took about two and a half in our tests.
+
+Some comments that Reddit lists are gone when you ask for them, because they were removed or deleted. The page
+counts them and lists their IDs at the end, since an archive such as Arctic Shift may still have them. Don't
+expect Reddit's own comment count to match. It still counts removed comments that Reddit no longer lists
+anywhere, and on some old threads it's lower than what you can read. If a comment couldn't be read at all, the
+page gives its ID and the reason.
+
+Thread links, comment links, redd.it links and the share links from the apps all work. A subreddit page (hot,
+new, top, rising, also several subreddits joined with +) lists up to 100 posts with their score, comment count
+and time, and links to the next page. Search doesn't work, because Reddit refuses it.
+
+To see only what's new, add `since` to the address: `24h`, `90m`, `2d`, `1w`, a time such as
+`2026-12-13T08:00:00Z`, or seconds since 1970. `/r/codex/new/?since=24h` lists every post from the last 24
+hours, and `/r/codex/top/?since=24h` lists the same posts by points. `/r/codex/comments/?since=24h` gives the
+subreddit's newest comments, grouped by thread. Reddit lists only the newest 1,000 or so, which is a few hours in
+a busy subreddit, so the page says how far back they reach. On a thread, `?since=24h` shows the comments from
+that time on, each under the earlier comment it replies to.
+
+Old Reddit answers link previews, so this asks as one, like the fallbacks above, and `--no-fallbacks` turns it
+off. Reddit can stop answering link previews at any time, and then Reddit pages are fetched the usual way.
+
 ## Security stuff
 
 - fetch only connects to public IPs, including after redirects, so it can't reach localhost or your
