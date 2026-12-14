@@ -245,6 +245,11 @@ def pin(session, address):
     ip = min((info[4][0] for info in found), key=lambda ip: ":" in ip)
     if not public(ip):
         raise Unreadable(f"{parts.hostname} is not a public address")
+    # Behind an HTTPS proxy, CONNECT_TO would make curl send CONNECT <ip>:port, which a
+    # hostname-based proxy refuses; the proxy resolves the name itself there.
+    if parts.scheme == "https" and (os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy")):
+        session.curl_options = {}
+        return
     # curl_cffi doesn't build the curl_slist that CONNECT_TO takes.
     pinned = lib.curl_slist_append(ffi.NULL, f"::{f'[{ip}]' if ':' in ip else ip}:{port}".encode())
     session.curl_options = {CurlOpt.CONNECT_TO: ffi.gc(pinned, lib.curl_slist_free_all)}
