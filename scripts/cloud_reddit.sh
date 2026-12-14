@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # The daily Reddit material inside a Claude Code cloud sandbox, for the daily briefing routine. No AI: builds the
-# sharp-search image, runs brief.py in it through the sandbox's HTTPS proxy, and joins a compact digest.md.
+# sharp-search image, runs brief.py in it through the sandbox's HTTPS proxy, and joins the digests.
 #
 #   scripts/cloud_reddit.sh OUTDIR SINCE      # SINCE: epoch seconds, an ISO time, or 24h / 2d
 #
-# Writes OUTDIR/index.md, OUTDIR/<sub>.md, OUTDIR/threads/<sub>/*.md and OUTDIR/digest.md (about 150 KB with the
-# defaults). Subreddits: briefing_subs.txt. Settings by environment: THREADS (threads read per subreddit, default 2),
-# THREAD_CHARS (per thread in the digest, default 3000), MIN (a new post counts with this many points or comments,
-# default 10), NEW (new posts listed per subreddit, default 12), OLDER (older threads listed, default 5).
+# Writes OUTDIR/index.md, OUTDIR/<sub>.md, OUTDIR/threads/<sub>/*.md, OUTDIR/digest.md with every subreddit and
+# OUTDIR/digest-<group>.md with each group's. briefing_subs.txt names the subreddits, their groups, and how deep each
+# is read and listed. Settings by environment: THREAD_CHARS (per thread in the digest, default 3000), OLDER (older
+# threads listed per subreddit, default 5).
 #
 # What the sandbox needs, found by testing on 2026-12-14:
 # - Docker Hub answers 429 after a few pulls from the sandbox's shared address, so base images come from mirror.gcr.io.
@@ -50,7 +50,8 @@ if ! docker image inspect "$IMAGE" > /dev/null 2>&1; then
   echo "$(date -u +%FT%TZ) built $IMAGE"
 fi
 
-subs="$(grep -v '^\s*#' "$HERE/briefing_subs.txt" | tr -s ' \n' ',' | sed 's/^,//; s/,$//')"
+# name:threads for each subreddit line (columns: subreddit, group, threads, ...).
+subs="$(sed 's/#.*//' "$HERE/briefing_subs.txt" | awk 'NF { printf "%s%s:%s", sep, $1, ($3 ? $3 : 2); sep = "," }')"
 [[ "$SINCE" =~ ^[0-9]+$ ]] && SINCE="$(date -u -d "@$SINCE" +%FT%TZ)"
 # --track equal to --since: a fresh sandbox has no saved counts, so reading /new/ further back gains nothing.
 docker run --rm --network host --user "$(id -u):$(id -g)" \
@@ -58,7 +59,7 @@ docker run --rm --network host --user "$(id -u):$(id -g)" \
   -v "$BUNDLE:/ca-bundle.crt:ro" -e SSL_CERT_FILE=/ca-bundle.crt \
   -v "$OUT:/out" -v /tmp/reddit-state:/state -v "$HERE/brief.py:/app/brief.py:ro" -w /app \
   --entrypoint /usr/local/searxng/.venv/bin/python "$IMAGE" \
-  -u brief.py --subs "$subs" --since "$SINCE" --track "$SINCE" --threads "${THREADS:-2}"
+  -u brief.py --subs "$subs" --since "$SINCE" --track "$SINCE"
 python3 "$HERE/digest.py" "$OUT" --subs-file "$HERE/briefing_subs.txt" --thread-chars "${THREAD_CHARS:-3000}" \
-  --min "${MIN:-10}" --new "${NEW:-12}" --older "${OLDER:-5}"
+  --older "${OLDER:-5}"
 echo "$(date -u +%FT%TZ) done"

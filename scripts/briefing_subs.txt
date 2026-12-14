@@ -1,26 +1,27 @@
-# Subreddits for reddit_brief.sh and daily_reddit.sh, one per line, in the order digest.md shows them. Chosen
-# 2026-12-14 from a survey of 91 subreddits (one day's posts and the week's top 100 each, live), see
-# ~/reddit-briefs/subreddit-survey-2026-12-14.md. Proposed, not yet agreed: change freely.
-
-# AI coding
-ClaudeAI
-ClaudeCode
-codex
-LocalLLaMA
-
-# AI products and AI news
-singularity
-OpenAI
-accelerate
-GeminiAI
-ChatGPT
-
-# Tech news
-technology
-
-# Startups and products
-SaaS
-SideProject
-startups
-Entrepreneur
-indiehackers
+# Subreddits for the daily briefing: cloud_reddit.sh fetches them and digest.py lists them in this order.
+# Columns: subreddit; group (the briefing's section for it: ai = AI 工具与产品, models = 模型与行业,
+# startup = 创业与独立开发); threads read whole; new posts listed; the points or comments a new post needs to be
+# listed; characters of each listed post's own text.
+# Chosen 2026-12-14 from a survey of 91 subreddits (~/reddit-briefs/subreddit-survey-2026-12-14.md). The startup
+# subreddits get more threads, a lower bar and more of each post: their posts score low but carry the detail
+# (what was built, for whom, how it found users, what it earns).
+#
+# subreddit       group     threads  new  min  text
+ClaudeAI          ai        4        15   10   400
+ClaudeCode        ai        4        15   10   400
+codex             ai        4        12   10   400
+OpenAI            ai        3        12   10   300
+GeminiAI          ai        2        10   10   300
+ChatGPT           ai        2        10   10   300
+vibecoding        ai        4        15    5   600
+AI_Agents         ai        3        12    5   500
+LocalLLaMA        models    4        12   10   400
+singularity       models    2        10   10   300
+accelerate        models    2         8   10   300
+technology        models    2         8   20   250
+SaaS              startup   6        25    3  1000
+SideProject       startup   6        25    3  1000
+startups          startup   5        20    2  1000
+indiehackers      startup   5        20    2  1000
+Entrepreneur      startup   4        15    3   800
+buildinpublic     startup   4        20    3   800

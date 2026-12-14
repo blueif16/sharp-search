@@ -1,7 +1,9 @@
 """What happened in some subreddits since a time: every new post, the threads with new comments, and those threads'
 new comments. Runs inside the sharp-search image (see cloud_reddit.sh), so Reddit is read from there.
 
-  brief.py --subs ClaudeCode,codex --since 24h|90m|2d|<ISO time>|last [--threads 10|all] [--track 3d]
+  brief.py --subs ClaudeCode,codex:5 --since 24h|90m|2d|<ISO time>|last [--threads 10|all] [--track 3d]
+
+A subreddit written as name:N has N threads read, in place of --threads.
 
 For each subreddit:
 - posts: /new/ read back to the time (all of them, live points and comment counts), and further back to --track so
@@ -11,7 +13,9 @@ For each subreddit:
 - older threads with new comments: their live comment count against the count saved by the previous briefing
   (/state/state.json), and the stream. The first briefing has only the stream for them.
 - the most active threads (new posts by comments, older threads by new comments) are read whole and written with
-  only the comments since the time, under what they reply to.
+  only the comments since the time, under what they reply to. Pinned posts and AutoModerator's are listed but not
+  read: they are the weekly megathreads, which would crowd out the posts people made.
+- each post is listed with its link (for a link post) and the start of its text.
 Writes /out/index.md, /out/<sub>.md and /out/threads/<sub>/<n>_<id>.md, and saves the counts to /state/state.json.
 """
 
@@ -29,6 +33,8 @@ STATE = "/state/state.json"
 OUT = "/out"
 # Posts older than this are dropped from the saved counts.
 KEEP = 8 * 86400
+# How much of a post's own text each <sub>.md keeps; digest.py cuts it further.
+TEXT = 2000
 
 
 def load_state():
@@ -40,10 +46,19 @@ def load_state():
 
 
 def line(post, extra=""):
+    link = post.get("url_overridden_by_dest") or ("" if post.get("is_self") else post.get("url") or "")
+    text = " ".join((post.get("selftext") or "").split())
     return (f"{post.get('title')}\n   id {post['id']} · u/{post.get('author')} · {post.get('score')} points · "
             f"{post.get('num_comments')} comments · posted {reddit.stamp(post.get('created_utc'))}"
             + (f" · flair: {post['link_flair_text']}" if post.get("link_flair_text") else "") + extra
-            + f"\n   {reddit.WWW}{post.get('permalink')}")
+            + f"\n   {reddit.WWW}{post.get('permalink')}"
+            + (f"\n   link: {link}" if link and "/comments/" not in link else "")
+            + (f"\n   text: {text[:TEXT]}{'…' if len(text) > TEXT else ''}" if text else ""))
+
+
+def readable(post):
+    """Whether to read a thread whole: not a pinned or AutoModerator megathread."""
+    return not post.get("stickied") and post.get("author") != "AutoModerator"
 
 
 def brief(sub, since, track, threads_wanted, saved):
@@ -83,7 +98,7 @@ def brief(sub, since, track, threads_wanted, saved):
 
     # The threads to read: by how many comments they got in the window.
     ranked = [(post.get("num_comments") or 0, post) for post in new_posts] + [(activity, post) for activity, _, _, post in older]
-    ranked = [entry for entry in sorted(ranked, key=lambda entry: -entry[0]) if entry[0] > 0]
+    ranked = [entry for entry in sorted(ranked, key=lambda entry: -entry[0]) if entry[0] > 0 and readable(entry[1])]
     chosen = ranked if threads_wanted == "all" else ranked[:int(threads_wanted)]
     files = {}
     os.makedirs(f"{OUT}/threads/{sub}", exist_ok=True)
@@ -142,7 +157,12 @@ def main():
     parser.add_argument("--track", default="3d")
     args = parser.parse_args()
     saved = load_state()
-    subs = [sub.strip() for sub in args.subs.split(",") if sub.strip()]
+    wanted = {}
+    for entry in args.subs.split(","):
+        name, _, threads = entry.strip().partition(":")
+        if name:
+            wanted[name] = threads or args.threads
+    subs = list(wanted)
     track = reddit.parse_since(args.track)
     started = time.time()
     results = {}
@@ -153,7 +173,7 @@ def main():
                 since = saved.get(sub, {}).get("_read") or reddit.parse_since("24h")
             else:
                 since = reddit.parse_since(args.since)
-            jobs[pool.submit(brief, sub, since, track, args.threads, saved)] = sub
+            jobs[pool.submit(brief, sub, since, track, wanted[sub], saved)] = sub
         for job in concurrent.futures.as_completed(jobs):
             sub = jobs[job]
             try:
