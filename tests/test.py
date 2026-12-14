@@ -384,9 +384,56 @@ class Reddit(unittest.TestCase):
             "  - u/dan · -2 points · 2026-12-15T02:00:00Z · id d",
         ])
 
+    def answer(self, pages):
+        """Patch get_json to answer each path (without .json) from `pages`, and record the addresses asked for."""
+        self.asked = []
+
+        def get_json(address, deadline):
+            self.asked.append(address)
+            return pages[urlsplit(address).path.removesuffix(".json").rstrip("/")]
+
+        return mock.patch.multiple(reddit, get_json=mock.Mock(side_effect=get_json), PAUSE=0)
+
+    def test_user_page_lists_posts_and_comments(self):
+        post = {"kind": "t3", "data": dict(LINK["data"]["children"][0]["data"], author="x")}
+        reply = {"kind": "t1", "data": {"id": "k1", "author": "x", "score": 5, "created_utc": 1796890527, "parent_id": "t3_p1",
+                                       "link_id": "t3_p1", "link_title": "A post", "subreddit": "sub", "body": "Hi there",
+                                       "permalink": "/r/sub/comments/p1/a_post/k1/"}}
+        with self.answer({"/user/x/overview": {"data": {"children": [reply, post], "after": "t1_k1"}}}):
+            page = reddit.fetch_reddit("https://www.reddit.com/u/x/")
+        self.assertEqual(page["title"], "u/x · posts and comments")
+        self.assertIn('1. Comment on "A post" in r/sub\n   id k1 · u/x · 5 points · 2026-12-10T08:15:27Z · on the post', page["text"])
+        self.assertIn("   Hi there", page["text"])
+        self.assertIn("2. A post\n   id p1 · r/sub · u/x · 42 points", page["text"])
+        self.assertIn("Next page: https://www.reddit.com/user/x/overview/?limit=100&after=t1_k1&count=2", page["text"])
+
+    def test_domain_lists_the_posts_that_link_to_it(self):
+        post = {"kind": "t3", "data": dict(LINK["data"]["children"][0]["data"], is_self=False, url="https://github.com/a/b")}
+        with self.answer({"/domain/github.com/new": {"data": {"children": [post], "after": None}}}):
+            page = reddit.fetch_reddit("https://www.reddit.com/domain/github.com/new/")
+        self.assertEqual((page["url"], page["title"]), ("https://www.reddit.com/domain/github.com/new/", "links to github.com · new"))
+        self.assertIn("   Link: https://github.com/a/b", page["text"])
+
+    def test_subreddits_are_found_and_described(self):
+        sub = {"display_name": "sub", "title": "Sub", "subscribers": 1200, "created_utc": 1796890527, "url": "/r/sub/",
+               "public_description": "All about sub", "description": "Rule 1: be nice", "subreddit_type": "public"}
+        with self.answer({"/subreddits/search": {"data": {"children": [{"kind": "t5", "data": sub}], "after": None}},
+                          "/r/sub/about": {"kind": "t5", "data": sub}}):
+            found = reddit.fetch_reddit("https://www.reddit.com/subreddits/search?q=sub")
+            about = reddit.fetch_reddit("https://www.reddit.com/r/sub/about/")
+        self.assertIn("1. r/sub: Sub\n   1200 members · created 2026-12-10T08:15:27Z\n   https://www.reddit.com/r/sub/\n   All about sub", found["text"])
+        self.assertEqual(about["title"], "r/sub: Sub")
+        self.assertIn("## Sidebar\n\nRule 1: be nice", about["text"])
+
+    def test_posts_by_id(self):
+        with self.answer({"/by_id/t3_p1,t3_p2": LINK}):
+            page = reddit.fetch_reddit("https://www.reddit.com/by_id/t3_p1,p2/")
+        self.assertIn("1. A post", page["text"])
+        self.assertEqual(len(self.asked), 1)
+
     def test_other_addresses_are_left_to_fetch(self):
         with mock.patch.object(reddit, "get_json") as get_json:
-            for address in ("https://example.com/r/sub/comments/p1/", "https://www.reddit.com/r/sub/wiki/index", "https://www.reddit.com/user/x/"):
+            for address in ("https://example.com/r/sub/comments/p1/", "https://www.reddit.com/r/sub/wiki/index", "https://www.reddit.com/r/sub/search?q=x"):
                 self.assertIsNone(reddit.fetch_reddit(address))
         get_json.assert_not_called()
 

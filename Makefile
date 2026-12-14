@@ -1,7 +1,7 @@
 IMAGE := sharp-search-mcp
 PYTHON := /usr/local/searxng/.venv/bin/python
 
-.PHONY: build test check bots
+.PHONY: build test check bots serve stop
 
 build:
 	docker build -t $(IMAGE) .
@@ -17,3 +17,11 @@ check: build
 # Fetches pages behind bot detection on the live web, and prints the failures and a score.
 bots: build
 	docker run --rm -v "$(CURDIR)/tests/bots.py:/app/bots.py:ro" -w /app --entrypoint $(PYTHON) $(IMAGE) bots.py
+
+# A server on :8080 that stays up, for scripts/fetch_many.py. Behind an HTTPS proxy, run it with
+# --network host and the proxy's CA instead: see "Fetching many pages" in the README.
+serve: build
+	docker run -d --rm --name $(IMAGE)-serve -p 127.0.0.1:8080:8080 $(IMAGE) --http
+
+stop:
+	docker stop $(IMAGE)-serve

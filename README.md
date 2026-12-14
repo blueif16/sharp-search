@@ -99,7 +99,19 @@ page gives its ID and the reason.
 
 Thread links, comment links, redd.it links and the share links from the apps all work. A subreddit page (hot,
 new, top, rising, also several subreddits joined with +) lists up to 100 posts with their score, comment count
-and time, and links to the next page. Search doesn't work, because Reddit refuses it.
+and time, and links to the next page.
+
+These are read from old Reddit too:
+
+- A user: `/user/<name>/` lists their posts and comments, `/submitted/` only posts, `/comments/` only comments, each
+  comment with the post it's on and its text. `?sort=top&t=year` works, and so does `?since=`.
+- A site: `/domain/github.com/new/` lists the posts that link to it, from every subreddit.
+- Subreddits: `/subreddits/search?q=claude` finds them by name and description, with member counts.
+  `/r/<sub>/about/` gives one subreddit's description and sidebar.
+- Posts by ID: `/by_id/1ykcbn9,1yl03y9/` gives their live scores and comment counts.
+
+Old Reddit refuses search and wiki pages, so those are read the usual way, as the web page. A search page then gives
+titles and links, but no scores.
 
 To see only what's new, add `since` to the address: `24h`, `90m`, `2d`, `1w`, a time such as
 `2026-12-13T08:00:00Z`, or seconds since 1970. `/r/codex/new/?since=24h` lists every post from the last 24
@@ -110,6 +122,27 @@ that time on, each under the earlier comment it replies to.
 
 Old Reddit answers link previews, so this asks as one, like the fallbacks above, and `--no-fallbacks` turns it
 off. Reddit can stop answering link previews at any time, and then Reddit pages are fetched the usual way.
+
+## Fetching many pages
+
+To fetch a list of pages without starting a container for each, keep one server running and use
+`scripts/fetch_many.py`. It needs only Python 3, fetches 4 pages at a time, joins a long page's chunks and saves each
+page as Markdown:
+
+```sh
+make serve
+scripts/fetch_many.py --out pages "https://www.reddit.com/r/codex/new/?since=24h" "https://www.reddit.com/user/spez/"
+scripts/fetch_many.py --out pages - < addresses.txt   # one address a line
+make stop
+```
+
+Behind an HTTPS proxy that re-signs TLS, give the container the proxy and its CA, and use the host's network so the
+proxy on localhost is reachable:
+
+```sh
+docker run -d --rm --name sharp-search-mcp-serve --network host -e HTTPS_PROXY -e https_proxy="$HTTPS_PROXY" \
+  -v /path/to/proxy-ca.crt:/ca.crt:ro -e SSL_CERT_FILE=/ca.crt -e CURL_CA_BUNDLE=/ca.crt sharp-search-mcp --http
+```
 
 ## Security stuff
 
