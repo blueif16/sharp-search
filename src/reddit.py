@@ -51,6 +51,15 @@ SINCE = re.compile(r"^(\d+(?:\.\d+)?)\s*([mhdw])$")
 PAGES = 10
 # Share links from the apps, /r/<sub>/s/<code>, redirect to the thread or comment they share.
 SHARE = re.compile(r"^/r/[^/]+/s/[A-Za-z0-9]+/?$")
+# A user's posts and comments together (overview), or only one of them.
+USER = re.compile(r"^/(?:u|user)/([A-Za-z0-9_-]+)(?:/(overview|submitted|comments))?/?$")
+# Posts that link to a site.
+DOMAIN = re.compile(r"^/domain/([A-Za-z0-9.-]+)(?:/(hot|new|top|rising|controversial))?/?$")
+ABOUT = re.compile(r"^/r/([^/+]+)/about/?$")
+# Subreddits whose name or description matches ?q=.
+FIND = re.compile(r"^/subreddits/search/?$")
+# Posts by ID, comma-separated, with or without t3_.
+BY_ID = re.compile(r"^/by_id/((?:(?:t3_)?[a-z0-9]+,?)+)/?$")
 
 
 def fetch_reddit(address, shared=False):
@@ -83,8 +92,18 @@ def fetch_reddit(address, shared=False):
             # New Reddit links a comment as /comments/<post>/comment/<comment>/, old Reddit as /comments/<post>/<slug>/<comment>/.
             subreddit, post, _, comment = found.groups()
             return thread(subreddit, post, comment, query, since)
+        if found := ABOUT.match(path):
+            return about(found.group(1))
         if found := LISTING.match(path):
             return listing(found.group(1), found.group(2) or ("new" if since else "hot"), query, since)
+        if found := DOMAIN.match(path):
+            return listing(found.group(1), found.group(2) or ("new" if since else "hot"), query, since, kind="domain")
+        if found := USER.match(path):
+            return user(found.group(1), found.group(2) or "overview", query, since)
+        if FIND.match(path):
+            return find_subreddits(query)
+        if found := BY_ID.match(path):
+            return by_id(found.group(1))
     except fetch.Unreadable as error:
         print(f"reddit.py: old Reddit failed for {address} ({error}), fetching it the usual way", file=sys.stderr)
         return None
@@ -363,10 +382,12 @@ def reach(items, complete, cutoff, what):
             f"{(time.time() - oldest) / 3600:.1f} h, not to {stamp(cutoff)}.")
 
 
-def listing(subreddit, sort, query, since=None):
+def listing(subreddit, sort, query, since=None, kind="r"):
+    """A subreddit's posts, or with kind="domain" the posts that link to a site. `subreddit` is then the site."""
     deadline = time.monotonic() + 120
-    many = "+" in subreddit or subreddit.lower() in ("all", "popular")
-    where = f"/r/{quote(subreddit, safe='+')}"
+    many = kind == "domain" or "+" in subreddit or subreddit.lower() in ("all", "popular")
+    where = f"/{kind}/{quote(subreddit, safe='+')}"
+    label = f"{kind}/{subreddit}" if kind == "r" else f"links to {subreddit}"
     if sort == "comments":
         return comment_stream(subreddit, where, query, since, deadline, many)
     if since is not None:
@@ -380,7 +401,7 @@ def listing(subreddit, sort, query, since=None):
                  f"Read {now()}. Scores and comment counts are live.", ""]
         for n, post in enumerate(posts, 1):
             lines += post_lines(n, post, many)
-        return {"url": f"{WWW}/r/{subreddit}/new/", "title": f"r/{subreddit} · posts since {stamp(since)}", "text": "\n".join(lines)}
+        return {"url": f"{WWW}{where}/new/", "title": f"{label} · posts since {stamp(since)}", "text": "\n".join(lines)}
     query = {**query, "limit": query.get("limit", "100"), "raw_json": 1}
     page = get_json(f"{OLD}{where}/{sort}/.json?{urlencode(query)}", deadline)
     posts = [child["data"] for child in page.get("data", {}).get("children", []) if child.get("kind") == "t3" and not child["data"].get("promoted")]
@@ -393,10 +414,10 @@ def listing(subreddit, sort, query, since=None):
     if after:
         following = {k: v for k, v in query.items() if k not in ("raw_json", "after", "before")}
         following.update(after=after, count=int(query.get("count", 0)) + len(posts))
-        lines += ["", f"Next page: {WWW}/r/{subreddit}/{sort}/?{urlencode(following)}"]
+        lines += ["", f"Next page: {WWW}{where}/{sort}/?{urlencode(following)}"]
     else:
         lines += ["", "No more pages."]
-    return {"url": f"{WWW}/r/{subreddit}/{sort}/", "title": f"r/{subreddit} · {sort}", "text": "\n".join(lines)}
+    return {"url": f"{WWW}{where}/{sort}/", "title": f"{label} · {sort}", "text": "\n".join(lines)}
 
 
 def comment_stream(subreddit, where, query, since, deadline, many):
@@ -427,3 +448,107 @@ def comment_stream(subreddit, where, query, since, deadline, many):
     if since is None and after:
         lines.append(f"Next page: {WWW}/r/{subreddit}/comments/?after={after}")
     return {"url": f"{WWW}/r/{subreddit}/comments/", "title": f"r/{subreddit} · newest comments", "text": "\n".join(lines).strip()}
+
+
+# MARK: Users, subreddits and posts by ID
+
+
+def comment_lines(n, item):
+    """A comment listed on its own, as on a user's page: where it is, then its text."""
+    parent = item.get("parent_id", "")
+    to = "on the post" if parent.startswith("t3_") else f"reply to {parent[3:]}"
+    score = "score hidden" if item.get("score_hidden") else f"{item.get('score')} points"
+    lines = [f"{n}. Comment on \"{item.get('link_title')}\" in r/{item.get('subreddit')}",
+             "   " + " · ".join([f"id {item.get('id')}", f"u/{item.get('author')}", score, stamp(item.get("created_utc")), to]),
+             f"   {WWW}{item.get('permalink')}"]
+    lines += [f"   {line}" if line.strip() else "" for line in (item.get("body") or "").split("\n")]
+    return lines
+
+
+def item_lines(n, item):
+    return comment_lines(n, item) if "body" in item and "link_id" in item else post_lines(n, item, True)
+
+
+def user(name, where, query, since=None):
+    """A user's posts and comments, newest first unless ?sort= says otherwise. With `since`, every one since then."""
+    deadline = time.monotonic() + 120
+    path = f"/user/{name}/{where}"
+    what = {"overview": "posts and comments", "submitted": "posts", "comments": "comments"}[where]
+    if since is not None:
+        items, _, complete = pages(path, since, deadline, query={"sort": "new"})
+        lines = [f"## {len(items)} {what} by u/{name} since {stamp(since)}, newest first.{reach(items, complete, since, what)}"]
+        after = None
+    else:
+        query = {**query, "limit": query.get("limit", "100"), "raw_json": 1}
+        page = get_json(f"{OLD}{path}/.json?{urlencode(query)}", deadline)
+        items = [child["data"] for child in page.get("data", {}).get("children", []) if child.get("kind") in ("t1", "t3")]
+        if not items:
+            return None
+        after = page.get("data", {}).get("after")
+        lines = [f"## {len(items)} {what} by u/{name}, sorted by {query.get('sort', 'new')}."]
+    lines += [f"Read {now()}. Scores are live. Reddit lists at most about 1,000 items for a user.", ""]
+    for n, item in enumerate(items, 1 + int(query.get("count", 0)) if since is None else 1):
+        lines += item_lines(n, item) + [""]
+    if after:
+        following = {k: v for k, v in query.items() if k not in ("raw_json", "after", "before")}
+        following.update(after=after, count=int(query.get("count", 0)) + len(items))
+        lines.append(f"Next page: {WWW}{path}/?{urlencode(following)}")
+    return {"url": f"{WWW}{path}/", "title": f"u/{name} · {what}", "text": "\n".join(lines).strip()}
+
+
+def subreddit_lines(n, sub):
+    lines = [f"{n}. r/{sub.get('display_name')}: {sub.get('title') or ''}".rstrip(": "),
+             "   " + " · ".join(filter(None, [f"{sub.get('subscribers')} members", f"created {stamp(sub.get('created_utc'))}",
+                                              "NSFW" if sub.get("over18") else "", sub.get("subreddit_type") if sub.get("subreddit_type") != "public" else ""])),
+             f"   {WWW}{sub.get('url')}"]
+    if sub.get("public_description"):
+        lines += [f"   {line}" for line in sub["public_description"].strip().split("\n") if line.strip()]
+    return lines
+
+
+def find_subreddits(query):
+    """Subreddits that match ?q=, as Reddit ranks them."""
+    if not query.get("q"):
+        return {"url": f"{WWW}/subreddits/search/", "title": "Reddit", "text": "Add ?q= with what to look for, such as /subreddits/search?q=claude."}
+    query = {**query, "limit": query.get("limit", "50"), "raw_json": 1}
+    page = get_json(f"{OLD}/subreddits/search.json?{urlencode(query)}", time.monotonic() + 60)
+    subs = [child["data"] for child in page.get("data", {}).get("children", []) if child.get("kind") == "t5"]
+    lines = [f"## {len(subs)} subreddits for \"{query['q']}\"", f"Read {now()}.", ""]
+    for n, sub in enumerate(subs, 1 + int(query.get("count", 0))):
+        lines += subreddit_lines(n, sub) + [""]
+    if after := page.get("data", {}).get("after"):
+        following = {k: v for k, v in query.items() if k not in ("raw_json", "after", "before")}
+        following.update(after=after, count=int(query.get("count", 0)) + len(subs))
+        lines.append(f"Next page: {WWW}/subreddits/search?{urlencode(following)}")
+    return {"url": f"{WWW}/subreddits/search?{urlencode({'q': query['q']})}", "title": f"Subreddits for {query['q']}", "text": "\n".join(lines).strip()}
+
+
+def about(subreddit):
+    """A subreddit's description, rules text from its sidebar, and numbers."""
+    page = get_json(f"{OLD}/r/{quote(subreddit)}/about.json?raw_json=1", time.monotonic() + 60)
+    sub = page.get("data") or {}
+    if page.get("kind") != "t5" or not sub.get("display_name"):
+        return None
+    lines = subreddit_lines(1, sub)[1:2]
+    if sub.get("active_user_count"):
+        lines.append(f"   {sub['active_user_count']} online now")
+    lines = [line.strip() for line in lines]
+    if sub.get("public_description"):
+        lines += ["", sub["public_description"].strip()]
+    if sub.get("description"):
+        lines += ["", "## Sidebar", "", sub["description"].strip()]
+    lines += ["", f"Read {now()}."]
+    return {"url": f"{WWW}/r/{sub['display_name']}/", "title": f"r/{sub['display_name']}: {sub.get('title') or ''}".rstrip(": "), "text": "\n".join(lines)}
+
+
+def by_id(ids):
+    """Posts by ID, in the order asked for, each with its live numbers."""
+    names = ",".join(f"t3_{post.removeprefix('t3_')}" for post in ids.strip(",").split(","))
+    page = get_json(f"{OLD}/by_id/{names}.json?raw_json=1", time.monotonic() + 60)
+    posts = [child["data"] for child in page.get("data", {}).get("children", []) if child.get("kind") == "t3"]
+    if not posts:
+        return None
+    lines = [f"## {len(posts)} posts", f"Read {now()}. Scores and comment counts are live.", ""]
+    for n, post in enumerate(posts, 1):
+        lines += post_lines(n, post, True)
+    return {"url": f"{WWW}/by_id/{names}/", "title": f"{len(posts)} Reddit posts", "text": "\n".join(lines)}
