@@ -1,0 +1,26 @@
+# Subreddits for reddit_brief.sh and daily_reddit.sh, one per line, in the order digest.md shows them. Chosen
+# 2026-12-14 from a survey of 91 subreddits (one day's posts and the week's top 100 each, live), see
+# ~/reddit-briefs/subreddit-survey-2026-12-14.md. Proposed, not yet agreed: change freely.
+
+# AI coding
+ClaudeAI
+ClaudeCode
+codex
+LocalLLaMA
+
+# AI products and AI news
+singularity
+OpenAI
+accelerate
+GeminiAI
+ChatGPT
+
+# Tech news
+technology
+
+# Startups and products
+SaaS
+SideProject
+startups
+Entrepreneur
+indiehackers
